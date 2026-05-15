@@ -1,0 +1,1073 @@
+from flask import Flask, request, jsonify, send_file
+from flask_cors import CORS
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
+from werkzeug.utils import secure_filename
+import os
+from datetime import datetime, timedelta, date
+import pandas as pd
+import numpy as np
+from io import BytesIO
+import json
+
+# Import configuration and database
+from config import Config
+from database import *
+from auth import token_required, admin_required, get_current_user
+
+# Initialize Flask app
+app = Flask(__name__)
+app.config.from_object(Config)
+
+# Initialize extensions
+CORS(app, resources={r"/api/*": {"origins": "*"}})
+jwt = JWTManager(app)
+init_db(app)
+
+# Create upload folder
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+
+# Helper functions
+def allowed_file(filename):
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
+
+def generate_sku():
+    """Generate unique SKU"""
+    import random
+    import string
+    while True:
+        sku = 'SKU-' + ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
+        if not Inventory.query.filter_by(sku=sku).first():
+            return sku
+
+def generate_invoice_number():
+    """Generate unique invoice number"""
+    today = datetime.now().strftime('%Y%m%d')
+    last_sale = Sale.query.filter(Sale.invoice_number.like(f'INV-{today}%')).order_by(Sale.id.desc()).first()
+    
+    if last_sale:
+        last_num = int(last_sale.invoice_number.split('-')[-1])
+        new_num = last_num + 1
+    else:
+        new_num = 1
+    
+    return f'INV-{today}-{new_num:04d}'
+
+# ==================== AUTHENTICATION ROUTES ====================
+
+@app.route('/api/auth/register', methods=['POST'])
+def register():
+    """Register new user"""
+    try:
+        data = request.json
+        
+        # Validate input
+        if not all(k in data for k in ['username', 'email', 'password']):
+            return jsonify({'error': 'Missing required fields'}), 400
+        
+        # Check if user exists
+        if User.query.filter_by(username=data['username']).first():
+            return jsonify({'error': 'Username already exists'}), 400
+        
+        if User.query.filter_by(email=data['email']).first():
+            return jsonify({'error': 'Email already exists'}), 400
+        
+        # Create user
+        user = User(
+            username=data['username'],
+            email=data['email'],
+            role=data.get('role', 'staff')
+        )
+        user.set_password(data['password'])
+        
+        db.session.add(user)
+        db.session.commit()
+        
+        return jsonify({
+            'message': 'User registered successfully',
+            'user': user.to_dict()
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/auth/login', methods=['POST'])
+def login():
+    """Login user"""
+    try:
+        data = request.json
+        
+        if not data.get('username') or not data.get('password'):
+            return jsonify({'error': 'Username and password required'}), 400
+        
+        user = User.query.filter_by(username=data['username']).first()
+        
+        if not user or not user.check_password(data['password']):
+            return jsonify({'error': 'Invalid credentials'}), 401
+        
+        if not user.is_active:
+            return jsonify({'error': 'Account is disabled'}), 403
+        
+        # Update last login
+        user.last_login = datetime.utcnow()
+        db.session.commit()
+        
+        # Create access token
+        access_token = create_access_token(identity=user.id)
+        
+        return jsonify({
+            'message': 'Login successful',
+            'access_token': access_token,
+            'user': user.to_dict()
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/auth/me', methods=['GET'])
+@jwt_required()
+def get_current_user_info():
+    """Get current user info"""
+    try:
+        user_id = get_jwt_identity()
+        user = User.query.get(user_id)
+        
+        if not user:
+            return jsonify({'error': 'User not found'}), 404
+        
+        return jsonify(user.to_dict())
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+# ==================== INVENTORY ROUTES ====================
+
+@app.route('/api/inventory/items', methods=['GET'])
+def get_inventory_items():
+    """Get all inventory items"""
+    try:
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 50, type=int)
+        search = request.args.get('search', '')
+        category = request.args.get('category', '')
+        status = request.args.get('status', '')
+        
+        query = Inventory.query
+        
+        # Apply filters
+        if search:
+            query = query.filter(
+                (Inventory.product_name.ilike(f'%{search}%')) |
+                (Inventory.sku.ilike(f'%{search}%'))
+            )
+        
+        if category:
+            query = query.join(InventoryCategory).filter(InventoryCategory.name == category)
+        
+        if status:
+            if status == 'low':
+                query = query.filter(Inventory.quantity <= Inventory.min_threshold)
+            elif status == 'overstock':
+                query = query.filter(Inventory.quantity >= Inventory.max_threshold)
+        
+        # Paginate
+        pagination = query.order_by(Inventory.product_name).paginate(
+            page=page, per_page=per_page, error_out=False
+        )
+        
+        items = [item.to_dict() for item in pagination.items]
+        
+        return jsonify({
+            'items': items,
+            'total': pagination.total,
+            'pages': pagination.pages,
+            'current_page': page
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/item/<int:item_id>', methods=['GET'])
+def get_inventory_item(item_id):
+    """Get single inventory item"""
+    try:
+        item = Inventory.query.get(item_id)
+        if not item:
+            return jsonify({'error': 'Item not found'}), 404
+        
+        return jsonify(item.to_dict())
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/add', methods=['POST'])
+def add_inventory_item():
+    """Add new inventory item"""
+    try:
+        data = request.json
+        
+        # Validate required fields
+        if not data.get('product_name') or not data.get('price'):
+            return jsonify({'error': 'Product name and price are required'}), 400
+        
+        # Check if SKU exists
+        if data.get('sku'):
+            if Inventory.query.filter_by(sku=data['sku']).first():
+                return jsonify({'error': 'SKU already exists'}), 400
+            sku = data['sku']
+        else:
+            sku = generate_sku()
+        
+        # Create item
+        item = Inventory(
+            sku=sku,
+            product_name=data['product_name'],
+            quantity=int(data.get('quantity', 0)),
+            price=float(data['price']),
+            cost=float(data.get('cost', 0)),
+            min_threshold=int(data.get('min_threshold', 10)),
+            max_threshold=int(data.get('max_threshold', 1000)),
+            description=data.get('description', ''),
+            supplier=data.get('supplier', ''),
+            location=data.get('location', 'Main Warehouse')
+        )
+        
+        # Handle category
+        if data.get('category'):
+            category = InventoryCategory.query.filter_by(name=data['category']).first()
+            if not category:
+                category = InventoryCategory(name=data['category'])
+                db.session.add(category)
+            item.category = category
+        
+        db.session.add(item)
+        db.session.commit()
+        
+        # Log movement
+        movement = InventoryMovement(
+            inventory_id=item.id,
+            movement_type='in',
+            quantity=item.quantity,
+            previous_quantity=0,
+            new_quantity=item.quantity,
+            reason='Initial stock'
+        )
+        db.session.add(movement)
+        db.session.commit()
+        
+        return jsonify({
+            'message': 'Item added successfully',
+            'item': item.to_dict()
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/update/<int:item_id>', methods=['PUT'])
+def update_inventory_item(item_id):
+    """Update inventory item"""
+    try:
+        item = Inventory.query.get(item_id)
+        if not item:
+            return jsonify({'error': 'Item not found'}), 404
+        
+        data = request.json
+        old_quantity = item.quantity
+        
+        # Update fields
+        if 'product_name' in data:
+            item.product_name = data['product_name']
+        if 'quantity' in data:
+            item.quantity = int(data['quantity'])
+        if 'price' in data:
+            item.price = float(data['price'])
+        if 'cost' in data:
+            item.cost = float(data['cost'])
+        if 'min_threshold' in data:
+            item.min_threshold = int(data['min_threshold'])
+        if 'max_threshold' in data:
+            item.max_threshold = int(data['max_threshold'])
+        if 'description' in data:
+            item.description = data['description']
+        if 'supplier' in data:
+            item.supplier = data['supplier']
+        if 'location' in data:
+            item.location = data['location']
+        if 'is_active' in data:
+            item.is_active = data['is_active']
+        
+        # Handle category
+        if 'category' in data:
+            category = InventoryCategory.query.filter_by(name=data['category']).first()
+            if not category:
+                category = InventoryCategory(name=data['category'])
+                db.session.add(category)
+            item.category = category
+        
+        item.updated_at = datetime.utcnow()
+        
+        # Log quantity change
+        if old_quantity != item.quantity:
+            movement = InventoryMovement(
+                inventory_id=item.id,
+                movement_type='adjustment',
+                quantity=abs(item.quantity - old_quantity),
+                previous_quantity=old_quantity,
+                new_quantity=item.quantity,
+                reason=data.get('reason', 'Manual adjustment')
+            )
+            db.session.add(movement)
+        
+        db.session.commit()
+        
+        return jsonify({
+            'message': 'Item updated successfully',
+            'item': item.to_dict()
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/delete/<int:item_id>', methods=['DELETE'])
+def delete_inventory_item(item_id):
+    """Delete inventory item"""
+    try:
+        item = Inventory.query.get(item_id)
+        if not item:
+            return jsonify({'error': 'Item not found'}), 404
+        
+        # Soft delete by marking inactive
+        item.is_active = False
+        db.session.commit()
+        
+        return jsonify({'message': 'Item deleted successfully'})
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/bulk-add', methods=['POST'])
+def bulk_add_inventory():
+    """Add multiple inventory items"""
+    try:
+        data = request.json
+        items_data = data.get('items', [])
+        
+        if not items_data:
+            return jsonify({'error': 'No items provided'}), 400
+        
+        added_items = []
+        errors = []
+        
+        for idx, item_data in enumerate(items_data):
+            try:
+                # Generate SKU if not provided
+                sku = item_data.get('sku', generate_sku())
+                
+                # Check if SKU exists
+                if Inventory.query.filter_by(sku=sku).first():
+                    errors.append(f"Row {idx + 1}: SKU {sku} already exists")
+                    continue
+                
+                item = Inventory(
+                    sku=sku,
+                    product_name=item_data['product_name'],
+                    quantity=int(item_data.get('quantity', 0)),
+                    price=float(item_data['price']),
+                    cost=float(item_data.get('cost', 0)),
+                    min_threshold=int(item_data.get('min_threshold', 10)),
+                    max_threshold=int(item_data.get('max_threshold', 1000)),
+                    description=item_data.get('description', ''),
+                    supplier=item_data.get('supplier', ''),
+                    location=item_data.get('location', 'Main Warehouse')
+                )
+                
+                # Handle category
+                if item_data.get('category'):
+                    category = InventoryCategory.query.filter_by(name=item_data['category']).first()
+                    if not category:
+                        category = InventoryCategory(name=item_data['category'])
+                        db.session.add(category)
+                    item.category = category
+                
+                db.session.add(item)
+                db.session.flush()  # Get ID without committing
+                
+                # Log movement
+                movement = InventoryMovement(
+                    inventory_id=item.id,
+                    movement_type='in',
+                    quantity=item.quantity,
+                    previous_quantity=0,
+                    new_quantity=item.quantity,
+                    reason='Bulk import'
+                )
+                db.session.add(movement)
+                
+                added_items.append(item.to_dict())
+                
+            except Exception as e:
+                errors.append(f"Row {idx + 1}: {str(e)}")
+        
+        db.session.commit()
+        
+        return jsonify({
+            'message': f'Added {len(added_items)} items',
+            'added': len(added_items),
+            'errors': errors,
+            'items': added_items
+        })
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/categories', methods=['GET'])
+def get_categories():
+    """Get all categories"""
+    try:
+        categories = InventoryCategory.query.all()
+        return jsonify([cat.to_dict() for cat in categories])
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/low-stock', methods=['GET'])
+def get_low_stock():
+    """Get low stock items"""
+    try:
+        items = Inventory.query.filter(
+            Inventory.quantity <= Inventory.min_threshold,
+            Inventory.is_active == True
+        ).all()
+        
+        return jsonify([item.to_dict() for item in items])
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/alerts', methods=['GET'])
+def get_inventory_alerts():
+    """Get inventory alerts"""
+    try:
+        alerts = []
+        
+        # Low stock alerts
+        low_stock = Inventory.query.filter(
+            Inventory.quantity <= Inventory.min_threshold,
+            Inventory.is_active == True
+        ).all()
+        
+        for item in low_stock:
+            alerts.append({
+                'product': item.product_name,
+                'sku': item.sku,
+                'status': 'low',
+                'current': item.quantity,
+                'recommended': item.min_threshold * 2,
+                'action': 'Restock',
+                'severity': 'high' if item.quantity == 0 else 'medium'
+            })
+        
+        # Overstock alerts
+        overstock = Inventory.query.filter(
+            Inventory.quantity >= Inventory.max_threshold,
+            Inventory.is_active == True
+        ).all()
+        
+        for item in overstock:
+            alerts.append({
+                'product': item.product_name,
+                'sku': item.sku,
+                'status': 'overstock',
+                'current': item.quantity,
+                'recommended': item.max_threshold // 2,
+                'action': 'Reduce',
+                'severity': 'low'
+            })
+        
+        return jsonify(alerts)
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/movements/<int:item_id>', methods=['GET'])
+def get_inventory_movements(item_id):
+    """Get movement history for an item"""
+    try:
+        movements = InventoryMovement.query.filter_by(inventory_id=item_id).order_by(
+            InventoryMovement.created_at.desc()
+        ).limit(50).all()
+        
+        return jsonify([m.to_dict() for m in movements])
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/inventory/stats', methods=['GET'])
+def get_inventory_stats():
+    """Get inventory statistics"""
+    try:
+        total_items = Inventory.query.filter_by(is_active=True).count()
+        total_quantity = db.session.query(db.func.sum(Inventory.quantity)).filter_by(is_active=True).scalar() or 0
+        total_value = db.session.query(
+            db.func.sum(Inventory.quantity * Inventory.price)
+        ).filter_by(is_active=True).scalar() or 0
+        
+        low_stock_count = Inventory.query.filter(
+            Inventory.quantity <= Inventory.min_threshold,
+            Inventory.is_active == True
+        ).count()
+        
+        categories_count = InventoryCategory.query.count()
+        
+        return jsonify({
+            'total_items': total_items,
+            'total_quantity': int(total_quantity),
+            'total_value': round(total_value, 2),
+            'low_stock_count': low_stock_count,
+            'categories_count': categories_count
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+# ==================== SALES ROUTES ====================
+
+@app.route('/api/sales/transactions', methods=['GET'])
+def get_sales_transactions():
+    """Get all sales transactions"""
+    try:
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 50, type=int)
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
+        
+        query = Sale.query
+        
+        # Apply date filters
+        if start_date:
+            query = query.filter(Sale.sale_date >= datetime.fromisoformat(start_date))
+        if end_date:
+            query = query.filter(Sale.sale_date <= datetime.fromisoformat(end_date))
+        
+        # Paginate
+        pagination = query.order_by(Sale.sale_date.desc()).paginate(
+            page=page, per_page=per_page, error_out=False
+        )
+        
+        sales = [sale.to_dict(include_items=True) for sale in pagination.items]
+        
+        return jsonify({
+            'sales': sales,
+            'total': pagination.total,
+            'pages': pagination.pages,
+            'current_page': page
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/sales/create', methods=['POST'])
+def create_sale():
+    """Create new sale"""
+    try:
+        data = request.json
+        
+        # Validate items
+        if not data.get('items') or len(data['items']) == 0:
+            return jsonify({'error': 'No items in sale'}), 400
+        
+        # Create sale
+        sale = Sale(
+            invoice_number=generate_invoice_number(),
+            payment_method=data.get('payment_method', 'cash'),
+            notes=data.get('notes', '')
+        )
+        
+        # Handle customer
+        if data.get('customer_id'):
+            customer = Customer.query.get(data['customer_id'])
+            if customer:
+                sale.customer = customer
+        
+        subtotal = 0
+        
+        # Add items
+        for item_data in data['items']:
+            inventory = Inventory.query.get(item_data['inventory_id'])
+            if not inventory:
+                return jsonify({'error': f'Product {item_data["inventory_id"]} not found'}), 404
+            
+            if inventory.quantity < item_data['quantity']:
+                return jsonify({'error': f'Insufficient stock for {inventory.product_name}'}), 400
+            
+            # Calculate item total
+            unit_price = float(item_data.get('unit_price', inventory.price))
+            discount = float(item_data.get('discount', 0))
+            item_total = (unit_price * item_data['quantity']) - discount
+            
+            # Create sale item
+            sale_item = SaleItem(
+                inventory=inventory,
+                quantity=item_data['quantity'],
+                unit_price=unit_price,
+                discount=discount,
+                total=item_total
+            )
+            sale.items.append(sale_item)
+            
+            subtotal += item_total
+            
+            # Update inventory
+            old_quantity = inventory.quantity
+            inventory.quantity -= item_data['quantity']
+            
+            # Log movement
+            movement = InventoryMovement(
+                inventory=inventory,
+                movement_type='out',
+                quantity=item_data['quantity'],
+                previous_quantity=old_quantity,
+                new_quantity=inventory.quantity,
+                reason='Sale',
+                reference=sale.invoice_number
+            )
+            db.session.add(movement)
+        
+        # Calculate totals
+        sale.subtotal = subtotal
+        sale.discount = float(data.get('discount', 0))
+        sale.tax = float(data.get('tax', 0))
+        sale.total = subtotal - sale.discount + sale.tax
+        
+        db.session.add(sale)
+        db.session.commit()
+        
+        return jsonify({
+            'message': 'Sale created successfully',
+            'sale': sale.to_dict(include_items=True)
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/sales/transaction/<int:sale_id>', methods=['GET'])
+def get_sale_transaction(sale_id):
+    """Get single sale transaction"""
+    try:
+        sale = Sale.query.get(sale_id)
+        if not sale:
+            return jsonify({'error': 'Sale not found'}), 404
+        
+        return jsonify(sale.to_dict(include_items=True))
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/sales/stats', methods=['GET'])
+def get_sales_stats():
+    """Get sales statistics"""
+    try:
+        # Today's sales
+        today = date.today()
+        today_sales = db.session.query(db.func.sum(Sale.total)).filter(
+            db.func.date(Sale.sale_date) == today
+        ).scalar() or 0
+        
+        # This month's sales
+        month_start = date.today().replace(day=1)
+        month_sales = db.session.query(db.func.sum(Sale.total)).filter(
+            Sale.sale_date >= month_start
+        ).scalar() or 0
+        
+        # Total sales
+        total_sales = db.session.query(db.func.sum(Sale.total)).scalar() or 0
+        
+        # Sales count
+        total_transactions = Sale.query.count()
+        
+        return jsonify({
+            'today_sales': round(today_sales, 2),
+            'month_sales': round(month_sales, 2),
+            'total_sales': round(total_sales, 2),
+            'total_transactions': total_transactions
+        })
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/sales/history', methods=['GET'])
+def get_sales_history():
+    """Get sales history (simplified view)"""
+    try:
+        limit = request.args.get('limit', 100, type=int)
+        
+        # Get recent sales with items
+        sales = Sale.query.order_by(Sale.sale_date.desc()).limit(limit).all()
+        
+        history = []
+        for sale in sales:
+            for item in sale.items:
+                history.append({
+                    'date': sale.sale_date.strftime('%Y-%m-%d'),
+                    'invoice_number': sale.invoice_number,
+                    'product': item.inventory.product_name if item.inventory else 'Unknown',
+                    'quantity': item.quantity,
+                    'price': item.unit_price,
+                    'revenue': item.total
+                })
+        
+        return jsonify(history)
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+# ==================== CUSTOMER ROUTES ====================
+
+@app.route('/api/customers', methods=['GET'])
+def get_customers():
+    """Get all customers"""
+    try:
+        customers = Customer.query.order_by(Customer.name).all()
+        return jsonify([c.to_dict() for c in customers])
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/customers/add', methods=['POST'])
+def add_customer():
+    """Add new customer"""
+    try:
+        data = request.json
+        
+        if not data.get('name'):
+            return jsonify({'error': 'Name is required'}), 400
+        
+        customer = Customer(
+            name=data['name'],
+            email=data.get('email'),
+            phone=data.get('phone'),
+            address=data.get('address')
+        )
+        
+        db.session.add(customer)
+        db.session.commit()
+        
+        return jsonify({
+            'message': 'Customer added successfully',
+            'customer': customer.to_dict()
+        }), 201
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== FORECAST ROUTES ====================
+
+@app.route('/api/forecast/data', methods=['GET'])
+def get_forecast_data():
+    """Get forecast predictions"""
+    try:
+        days = request.args.get('days', 30, type=int)
+        product_id = request.args.get('product_id', type=int)
+        
+        # Get historical sales
+        query = db.session.query(
+            db.func.date(Sale.sale_date).label('date'),
+            db.func.sum(SaleItem.quantity).label('quantity')
+        ).join(SaleItem)
+        
+        if product_id:
+            query = query.filter(SaleItem.inventory_id == product_id)
+        
+        historical = query.group_by(
+            db.func.date(Sale.sale_date)
+        ).order_by('date').all()
+        
+        # Get forecasts
+        forecast_query = Forecast.query.filter(
+            Forecast.forecast_date >= date.today(),
+            Forecast.forecast_date <= date.today() + timedelta(days=days)
+        )
+        
+        if product_id:
+            forecast_query = forecast_query.filter_by(inventory_id=product_id)
+        
+        forecasts = forecast_query.order_by(Forecast.forecast_date).all()
+        
+        # Combine data
+        result = []
+        
+        # Add historical (last 90 days)
+        for row in historical[-90:]:
+            result.append({
+                'date': row.date.isoformat() if isinstance(row.date, date) else row.date,
+                'actual': int(row.quantity),
+                'predicted': None,
+                'lower': None,
+                'upper': None
+            })
+        
+        # Add forecasts
+        for forecast in forecasts:
+            result.append({
+                'date': forecast.forecast_date.isoformat(),
+                'actual': None,
+                'predicted': int(forecast.predicted_quantity),
+                'lower': int(forecast.lower_bound) if forecast.lower_bound else None,
+                'upper': int(forecast.upper_bound) if forecast.upper_bound else None
+            })
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/forecast/generate', methods=['POST'])
+def generate_forecast():
+    """Generate new forecasts"""
+    try:
+        data = request.json
+        days = data.get('days', 30)
+        product_id = data.get('product_id')
+
+        # Simple forecasting algorithm (replace with ML model)
+        # Get historical average
+        query = db.session.query(
+            db.func.avg(SaleItem.quantity).label('avg_quantity')
+        ).join(Sale).filter(
+            Sale.sale_date >= datetime.now() - timedelta(days=90)
+        )
+
+        if product_id:
+            query = query.filter(SaleItem.inventory_id == product_id)
+
+        avg_quantity = query.scalar() or 10
+
+        # Generate forecasts
+        forecasts_created = 0
+        for i in range(1, days + 1):
+            forecast_date = date.today() + timedelta(days=i)
+
+            # Add some randomness and trend
+            trend_factor = 1 + (0.01 * (i / days))  # Slight upward trend
+            predicted = avg_quantity * trend_factor * np.random.uniform(0.9, 1.1)
+
+            # Check if forecast exists
+            existing = Forecast.query.filter_by(
+                inventory_id=product_id,
+                forecast_date=forecast_date
+            ).first()
+
+            if existing:
+                existing.predicted_quantity = predicted
+                existing.lower_bound = predicted * 0.85
+                existing.upper_bound = predicted * 1.15
+                existing.confidence = 0.90
+                existing.model_version = 'simple_avg_v1'
+            else:
+                forecast = Forecast(
+                    inventory_id=product_id,
+                    forecast_date=forecast_date,
+                    predicted_quantity=predicted,
+                    lower_bound=predicted * 0.85,
+                    upper_bound=predicted * 1.15,
+                    confidence=0.90,
+                    model_version='simple_avg_v1'
+                )
+                db.session.add(forecast)
+
+            forecasts_created += 1
+
+        db.session.commit()
+
+        return jsonify({
+            'message': f'Generated {forecasts_created} forecasts',
+            'days': days,
+            'product_id': product_id
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+        
+# ==================== FORECAST ROUTE ====================
+
+@app.route('/api/forecast/generate', methods=['POST'])
+def generate_forecast():
+    """Generate sales forecasts"""
+    try:
+        data = request.json
+        days = data.get('days', 30)
+
+        forecasts_created = 0
+
+        for day in range(days):
+            predicted = np.random.randint(50, 200)
+
+            existing = Forecast.query.filter_by(
+                date=datetime.utcnow().date() + timedelta(days=day)
+            ).first()
+
+            if existing:
+                existing.predicted_quantity = predicted
+                existing.lower_bound = predicted * 0.85
+                existing.upper_bound = predicted * 1.15
+                existing.created_at = datetime.utcnow()
+            else:
+                forecast = Forecast(
+                    date=datetime.utcnow().date() + timedelta(days=day),
+                    predicted_quantity=predicted,
+                    lower_bound=predicted * 0.85,
+                    upper_bound=predicted * 1.15
+                )
+                db.session.add(forecast)
+
+            forecasts_created += 1
+
+        db.session.commit()
+
+        return jsonify({
+            'message': f'Generated {forecasts_created} forecasts',
+            'days': days
+        })
+
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+
+# ==================== SENTIMENT ROUTE ====================
+
+@app.route('/api/social/sentiment', methods=['GET'])
+def get_sentiment_data():
+    """Get sentiment analysis data"""
+    try:
+        platforms = ['Instagram', 'Reddit', 'Twitter']
+        result = []
+
+        for platform in platforms:
+            posts = SocialMediaPost.query.filter_by(platform=platform).all()
+
+            if posts:
+                positive = len([p for p in posts if p.sentiment_class == 'positive'])
+                neutral = len([p for p in posts if p.sentiment_class == 'neutral'])
+                negative = len([p for p in posts if p.sentiment_class == 'negative'])
+                total = len(posts)
+
+                result.append({
+                    'platform': platform,
+                    'positive': round((positive / total) * 100, 1),
+                    'neutral': round((neutral / total) * 100, 1),
+                    'negative': round((negative / total) * 100, 1),
+                    'total': total
+                })
+
+        if result:
+            all_posts = SocialMediaPost.query.all()
+            if all_posts:
+                positive = len([p for p in all_posts if p.sentiment_class == 'positive'])
+                neutral = len([p for p in all_posts if p.sentiment_class == 'neutral'])
+                negative = len([p for p in all_posts if p.sentiment_class == 'negative'])
+                total = len(all_posts)
+
+                result.append({
+                    'platform': 'Combined',
+                    'positive': round((positive / total) * 100, 1),
+                    'neutral': round((neutral / total) * 100, 1),
+                    'negative': round((negative / total) * 100, 1),
+                    'total': total
+                })
+        else:
+            result = [
+                {'platform': 'Instagram', 'positive': 68.0, 'neutral': 22.0, 'negative': 10.0, 'total': 0},
+                {'platform': 'Reddit', 'positive': 52.0, 'neutral': 30.0, 'negative': 18.0, 'total': 0},
+                {'platform': 'Combined', 'positive': 60.0, 'neutral': 26.0, 'negative': 14.0, 'total': 0}
+            ]
+
+        return jsonify(result)
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ==================== TRENDING ROUTE ====================
+
+@app.route('/api/social/trending', methods=['GET'])
+def get_trending():
+    """Get trending products from social media"""
+    try:
+        products = Inventory.query.filter_by(is_active=True).limit(10).all()
+
+        result = []
+        for product in products:
+            mentions = SocialMediaPost.query.filter(
+                SocialMediaPost.content.ilike(f'%{product.product_name}%')
+            ).count()
+
+            if mentions > 0:
+                avg_sentiment = db.session.query(
+                    db.func.avg(SocialMediaPost.sentiment_score)
+                ).filter(
+                    SocialMediaPost.content.ilike(f'%{product.product_name}%')
+                ).scalar() or 0
+
+                score = min(100, int(mentions * 10 + (avg_sentiment + 1) * 25))
+
+                result.append({
+                    'name': product.product_name,
+                    'score': score,
+                    'mentions': mentions,
+                    'change': f"+{np.random.randint(5, 20)}%",
+                    'sentiment': 'positive' if avg_sentiment > 0.2 else 'neutral'
+                })
+
+        result = sorted(result, key=lambda x: x['score'], reverse=True)[:10]
+
+        if not result:
+            result = [
+                {'name': 'Wireless Earbuds', 'score': 92, 'mentions': 0, 'change': '+15%', 'sentiment': 'positive'},
+                {'name': 'Smart Watch', 'score': 88, 'mentions': 0, 'change': '+8%', 'sentiment': 'positive'},
+                {'name': 'Portable Charger', 'score': 75, 'mentions': 0, 'change': '-3%', 'sentiment': 'neutral'}
+            ]
+
+        return jsonify(result)
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ==================== HEALTH CHECK ====================
+
+@app.route('/api/health', methods=['GET'])
+def health_check():
+    """API health check"""
+    return jsonify({
+        'status': 'healthy',
+        'message': 'DemandIQ API is running',
+        'timestamp': datetime.utcnow().isoformat(),
+        'version': '2.0.0'
+    })
+
+
+# ==================== ERROR HANDLERS ====================
+
+@app.errorhandler(404)
+def not_found(error):
+    return jsonify({'error': 'Endpoint not found'}), 404
+
+
+@app.errorhandler(500)
+def internal_error(error):
+    db.session.rollback()
+    return jsonify({'error': 'Internal server error'}), 500
+
+
+# ==================== MAIN ====================
+
+if __name__ == '__main__':
+    print("\n🚀 DemandIQ API Server Starting...")
+    app.run(debug=True, host='0.0.0.0', port=5000)

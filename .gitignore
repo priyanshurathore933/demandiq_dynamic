@@ -1,0 +1,36 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Environment
+.env
+
+# Uploads
+uploads/
+
+# Logs
+*.log
+
+# VS Code
+.vscode/
+
+# Build
+dist/
+build/
+
+# Database
+*.sqlite3
+*.db
+
+# Cache
+.cache/
+
+.env
+*.env
+backend/.env.example
+
+backend/data_collectors/social_media_engine.py

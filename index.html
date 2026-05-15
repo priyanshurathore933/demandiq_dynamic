@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ShopEase Pro | Elite Performance</title>
+
+<script src="https://unpkg.com/lucide@latest"></script>
+
+<style>
+:root {
+    --primary:#000;
+    --accent:#ff3e3e;
+    --bg:#fff;
+    --transition:all .3s ease;
+}
+
+*{
+    margin:0;
+    padding:0;
+    box-sizing:border-box;
+    font-family:'Archivo Black','Inter',sans-serif;
+}
+
+body{
+    background:var(--bg);
+    color:var(--primary);
+}
+
+/* HEADER */
+header{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    padding:1.5rem 8%;
+    background:#fff;
+    position:sticky;
+    top:0;
+    z-index:1000;
+    border-bottom:2px solid #f1f1f1;
+}
+
+.logo{
+    font-size:1.8rem;
+    font-style:italic;
+    font-weight:900;
+    cursor:pointer;
+}
+
+.nav-links{
+    list-style:none;
+    display:flex;
+    gap:2.5rem;
+}
+
+.nav-links li{
+    cursor:pointer;
+    text-transform:uppercase;
+    font-size:.9rem;
+    font-weight:700;
+}
+
+.nav-links li:hover{color:var(--accent);}
+
+.cart-icon{position:relative;cursor:pointer;}
+.badge{
+    position:absolute;
+    top:-8px;
+    right:-8px;
+    background:var(--accent);
+    color:#fff;
+    font-size:10px;
+    padding:3px 6px;
+    border-radius:50%;
+}
+
+/* PAGES */
+.page{display:none;min-height:80vh;}
+.page.active{display:block;animation:fade .4s ease;}
+
+@keyframes fade{
+    from{opacity:0;transform:translateY(20px)}
+    to{opacity:1;transform:none}
+}
+
+/* HERO */
+.hero{
+    height:80vh;
+    position:relative;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    color:#fff;
+    overflow:hidden;
+}
+
+.hero-img{
+    position:absolute;
+    width:100%;
+    height:100%;
+    object-fit:cover;
+    opacity:.6;
+}
+
+.hero-text{
+    z-index:10;
+    text-align:center;
+}
+
+.hero-text h1{
+    font-size:5rem;
+    line-height:.9;
+    margin-bottom:1.5rem;
+    text-transform:uppercase;
+}
+
+.hero-text p{
+    font-family:Inter;
+    font-weight:300;
+    font-size:1.2rem;
+    margin-bottom:2rem;
+}
+
+/* GRID */
+.container{padding:5rem 8%;}
+.grid{
+    display:grid;
+    grid-template-columns:repeat(4,1fr);
+    gap:3rem;
+}
+
+.product-card{
+    overflow:hidden;
+    transition:var(--transition);
+}
+
+.image-wrapper{
+    height:400px;
+    overflow:hidden;
+}
+
+.product-card img{
+    width:100%;
+    height:100%;
+    object-fit:cover;
+    transition:var(--transition);
+}
+
+.product-card:hover img{transform:scale(1.05);}
+
+.info{padding:1.5rem 0;}
+.category{
+    color:var(--accent);
+    font-size:.75rem;
+    font-weight:800;
+    text-transform:uppercase;
+}
+
+.name{
+    font-size:1.3rem;
+    margin:6px 0;
+    font-weight:800;
+    text-transform:uppercase;
+}
+
+.price{opacity:.7;font-size:1.1rem;}
+
+.add-btn{
+    margin-top:1rem;
+    width:100%;
+    padding:1rem;
+    background:#000;
+    color:#fff;
+    border:none;
+    font-weight:900;
+    text-transform:uppercase;
+    cursor:pointer;
+}
+
+.add-btn:hover{background:var(--accent);}
+
+/* CART */
+.cart-item{
+    display:grid;
+    grid-template-columns:100px 1fr auto;
+    gap:2rem;
+    align-items:center;
+    padding:2rem 0;
+    border-bottom:1px solid #ddd;
+}
+
+/* FOOTER */
+footer{
+    background:#000;
+    color:#fff;
+    text-align:center;
+    padding:3rem 8%;
+}
+
+/* RESPONSIVE */
+@media(max-width:1200px){.grid{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:600px){
+    .grid{grid-template-columns:1fr}
+    .hero-text h1{font-size:3rem}
+}
+</style>
+</head>
+
+<body>
+
+<header>
+    <div class="logo" onclick="showPage('home')">SHOP EASE </div>
+    <ul class="nav-links">
+        <li onclick="showPage('home')">Home</li>
+        <li onclick="showPage('shop')">Shop</li>
+    </ul>
+    <div class="cart-icon" onclick="showPage('cart')">
+        <i data-lucide="shopping-bag" size="28"></i>
+        <span class="badge" id="cartCount">0</span>
+    </div>
+</header>
+
+<!-- HOME -->
+<div id="home" class="page active">
+<section class="hero">
+    <img class="hero-img" src="https://images.unsplash.com/photo-1554284126-aa88f22d8b74?q=80&w=1600&auto=format&fit=crop">
+    <div class="hero-text">
+        <h1>Crush<br>Limits</h1>
+        <p>High-performance sportswear for elite athletes</p>
+        <button class="add-btn" style="width:auto;padding:1.2rem 3rem" onclick="showPage('shop')">Shop Now</button>
+    </div>
+</section>
+
+<div class="container">
+    <h2 style="font-size:2.5rem;margin-bottom:3rem;text-transform:uppercase">Top Gear</h2>
+    <div class="grid" id="featuredGrid"></div>
+</div>
+</div>
+
+<!-- SHOP -->
+<div id="shop" class="page">
+<div class="container">
+    <h2 style="font-size:2.5rem;margin-bottom:3rem;text-transform:uppercase">Full Collection</h2>
+    <div class="grid" id="shopGrid"></div>
+</div>
+</div>
+
+<!-- CART -->
+<div id="cart" class="page container">
+<h2 style="font-size:2.5rem;margin-bottom:3rem;text-transform:uppercase">Your Bag</h2>
+<div id="cartItemsList"></div>
+<div style="text-align:right;margin-top:3rem">
+    <h3 style="font-size:2rem">TOTAL ₹<span id="totalDisplay">0</span></h3>
+    <button class="add-btn" style="width:300px;margin-left:auto">Checkout</button>
+</div>
+</div>
+
+<footer>
+© 2026 ShopEase Performance • Designed by Priyanshu
+</footer>
+
+<script>
+const products=[
+{id:1,cat:"Footwear",name:"Endurance Runner",price:14999,img:"https://images.unsplash.com/photo-1600180758890-6b94519a8ba6?q=80&w=800&auto=format&fit=crop"},
+{id:2,cat:"Apparel",name:"Compression Tee",price:1899,img:"https://images.unsplash.com/photo-1598970434795-0c54fe7c0648?q=80&w=800&auto=format&fit=crop"},
+{id:3,cat:"Apparel",name:"Performance Shorts",price:2199,img:"https://images.unsplash.com/photo-1590487988256-9ed24133863e?q=80&w=800&auto=format&fit=crop"},
+{id:4,cat:"Training",name:"Elite Hoodie",price:3499,img:"https://images.unsplash.com/photo-1605296867304-46d5465a13f1?q=80&w=800&auto=format&fit=crop"},
+{id:5,cat:"Accessories",name:"Grip Gloves",price:1599,img:"https://images.unsplash.com/photo-1611078489935-0cb964de46d6?q=80&w=800&auto=format&fit=crop"},
+{id:6,cat:"Accessories",name:"Athletic Cap",price:999,img:"https://images.unsplash.com/photo-1621961458348-f013d219b50c?q=80&w=800&auto=format&fit=crop"},
+{id:7,cat:"Training",name:"Flex Joggers",price:2899,img:"https://images.unsplash.com/photo-1556905055-8f358a7a47b2?q=80&w=800&auto=format&fit=crop"},
+{id:8,cat:"Recovery",name:"Recovery Slides",price:1999,img:"https://images.unsplash.com/photo-1603808033192-082d6919d3e1?q=80&w=800&auto=format&fit=crop"}
+];
+
+let cart=[];
+
+function showPage(id){
+    document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+    if(id==="cart") renderCart();
+    window.scrollTo(0,0);
+}
+
+function renderProducts(){
+    const f=document.getElementById("featuredGrid");
+    const s=document.getElementById("shopGrid");
+    products.forEach((p,i)=>{
+        const card=`
+        <div class="product-card">
+            <div class="image-wrapper">
+                <img src="${p.img}">
+            </div>
+            <div class="info">
+                <span class="category">${p.cat}</span>
+                <h3 class="name">${p.name}</h3>
+                <p class="price">₹${p.price.toLocaleString()}</p>
+                <button class="add-btn" onclick="addToCart(${p.id})">Buy Now</button>
+            </div>
+        </div>`;
+        if(i<4) f.innerHTML+=card;
+        s.innerHTML+=card;
+    });
+    lucide.createIcons();
+}
+
+function addToCart(id){
+    cart.push(products.find(p=>p.id===id));
+    document.getElementById("cartCount").innerText=cart.length;
+}
+
+function renderCart(){
+    const list=document.getElementById("cartItemsList");
+    const total=document.getElementById("totalDisplay");
+    if(cart.length===0){
+        list.innerHTML="<p style='opacity:.5'>Your bag is empty</p>";
+        total.innerText=0;
+        return;
+    }
+    let sum=0;
+    list.innerHTML="";
+    cart.forEach((i,idx)=>{
+        sum+=i.price;
+        list.innerHTML+=`
+        <div class="cart-item">
+            <img src="${i.img}" style="width:100px;height:100px;object-fit:cover">
+            <div><h3>${i.name}</h3><p>₹${i.price}</p></div>
+            <i data-lucide="trash-2" style="cursor:pointer;color:red" onclick="removeItem(${idx})"></i>
+        </div>`;
+    });
+    total.innerText=sum.toLocaleString();
+    lucide.createIcons();
+}
+
+function removeItem(i){
+    cart.splice(i,1);
+    document.getElementById("cartCount").innerText=cart.length;
+    renderCart();
+}
+
+window.onload=renderProducts;
+</script>
+
+</body>
+</html>
